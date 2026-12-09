@@ -84,7 +84,48 @@ class TransactionDao extends DatabaseAccessor<AppDatabase>
                 t.clientCreatedAt.isBetweenValues(start, end)))
           .watch();
 
-  /// Aggregate sold quantity by product for recommendation sorting.
+  /// All transactions (completed + voided) in [start..end] for the branch.
+  ///
+  /// Business reason: voids are append-only compensating rows carrying negated
+  /// amounts while the original sale remains `completed`. Callers that report
+  /// revenue/counts must read both statuses so refunds net out accurately.
+  Future<List<TransactionRow>> getAllInRange({
+    required String branchId,
+    required DateTime start,
+    required DateTime end,
+  }) =>
+      (select(transactions)
+            ..where(
+              (t) =>
+                  t.branchId.equals(branchId) &
+                  t.clientCreatedAt.isBetweenValues(start, end),
+            )
+            ..orderBy([(t) => OrderingTerm.asc(t.clientCreatedAt)]))
+          .get();
+
+  /// Reactive variant of [getAllInRange] emitting both `completed` and
+  /// `voided` rows in [start..end] so live counters (e.g. Today Badge)
+  /// immediately net out refunds when a compensating void row lands.
+  Stream<List<TransactionRow>> watchAllInRange({
+    required String branchId,
+    required DateTime start,
+    required DateTime end,
+  }) =>
+      (select(transactions)
+            ..where(
+              (t) =>
+                  t.branchId.equals(branchId) &
+                  t.clientCreatedAt.isBetweenValues(start, end),
+            )
+            ..orderBy([(t) => OrderingTerm.asc(t.clientCreatedAt)]))
+          .watch();
+
+  /// Aggregate net sold quantity by product for recommendation sorting.
+  ///
+  /// Business reason: includes both `completed` and `voided` rows because
+  /// compensating void items carry negative quantities (`quantity < 0`).
+  /// Summing all rows nets out refunded units so cancelled orders do not
+  /// inflate top-seller rankings; products netted to `<= 0` are dropped.
   Stream<Map<String, double>> watchSoldQuantityByProductInRange({
     required String branchId,
     required DateTime start,
@@ -97,7 +138,6 @@ class TransactionDao extends DatabaseAccessor<AppDatabase>
       ),
     ])
       ..where(transactions.branchId.equals(branchId))
-      ..where(transactions.status.equalsValue(TransactionStatus.completed))
       ..where(transactions.clientCreatedAt.isBetweenValues(start, end));
 
     return query.watch().map((rows) {
@@ -106,6 +146,7 @@ class TransactionDao extends DatabaseAccessor<AppDatabase>
         final item = row.readTable(transactionItems);
         result[item.productId] = (result[item.productId] ?? 0) + item.quantity;
       }
+      result.removeWhere((_, qty) => qty <= 0);
       return result;
     });
   }

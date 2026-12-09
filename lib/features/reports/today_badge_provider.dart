@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../core/database/daos/dao_providers.dart';
+import '../../core/domain/enums.dart';
 
 part 'today_badge_provider.g.dart';
 
@@ -47,18 +48,23 @@ Stream<TodayBadgeStats> todayBadgeStats(
 
   final dao = ref.watch(transactionDaoProvider);
   return dao
-      .watchCompletedInRange(
+      .watchAllInRange(
         branchId: branchId,
         start: start,
         end: endOfDay,
       )
       .map((rows) {
+    // Business rule: include compensating void rows (negative totals) so the
+    // "Hari Ini" badge reflects net daily sales after refunds; clamp count at
+    // 0 so cross-midnight voids never show a negative transaction count.
     var revenue = 0.0;
+    var count = 0;
     for (final tx in rows) {
       revenue += tx.total;
+      count += tx.status == TransactionStatus.voided ? -1 : 1;
     }
     return TodayBadgeStats(
-      transactionCount: rows.length,
+      transactionCount: count < 0 ? 0 : count,
       totalRevenue: revenue,
     );
   });

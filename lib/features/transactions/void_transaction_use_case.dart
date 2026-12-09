@@ -123,6 +123,11 @@ class VoidTransactionUseCase {
                 voidedByTransactionId: Value(originalId),
                 voidReason:
                     Value(reason == null || reason.isEmpty ? null : reason),
+                // Copy destination bank account snapshot from the original
+                // transfer so refund rows net against the same bank bucket in
+                // daily reports instead of falling into missingBankAccountSnapshotKey.
+                bankAccountId: Value(original.bankAccountId),
+                bankAccountSnapshot: Value(original.bankAccountSnapshot),
                 clientCreatedAt: now,
               ),
             );

@@ -139,29 +139,56 @@ DailyReport buildReport({
   required List<TransactionRow> transactions,
   required List<TransactionItemRow> items,
 }) {
-  final byPayment = <PaymentMethod, PaymentStats>{};
-  final byBankAccount = <String, PaymentStats>{};
+  final rawByPayment = <PaymentMethod, PaymentStats>{};
+  final rawByBankAccount = <String, PaymentStats>{};
   var totalRevenue = 0.0;
+  var netTransactionCount = 0;
 
+  // Business rule: voids are append-only compensating rows with negated totals
+  // while the original sale remains `completed`. Summing totals nets revenue
+  // automatically, and subtracting 1 per void row nets transaction counts so
+  // refunded sales do not inflate daily reports or average order value.
   for (final tx in transactions) {
+    final deltaCount = tx.status == TransactionStatus.voided ? -1 : 1;
     totalRevenue += tx.total;
-    final existing = byPayment[tx.paymentMethod];
-    byPayment[tx.paymentMethod] = PaymentStats(
-      count: (existing?.count ?? 0) + 1,
+    netTransactionCount += deltaCount;
+
+    final existing = rawByPayment[tx.paymentMethod];
+    rawByPayment[tx.paymentMethod] = PaymentStats(
+      count: (existing?.count ?? 0) + deltaCount,
       revenue: (existing?.revenue ?? 0) + tx.total,
     );
     // FEAT-015 — bucket transfers by destination bank.
     if (tx.paymentMethod == PaymentMethod.transfer) {
       final key = tx.bankAccountSnapshot ?? missingBankAccountSnapshotKey;
-      final existingBank = byBankAccount[key];
-      byBankAccount[key] = PaymentStats(
-        count: (existingBank?.count ?? 0) + 1,
+      final existingBank = rawByBankAccount[key];
+      rawByBankAccount[key] = PaymentStats(
+        count: (existingBank?.count ?? 0) + deltaCount,
         revenue: (existingBank?.revenue ?? 0) + tx.total,
       );
     }
   }
 
-  // Aggregate items by product
+  // Clamp display counts at >= 0 to handle cross-midnight voids (original sale
+  // yesterday, refund today) while dropping fully refunded Rp 0 buckets so a
+  // single cancelled transfer does not clutter the report with a zero row.
+  Map<K, PaymentStats> finalizeBuckets<K>(Map<K, PaymentStats> raw) {
+    final result = <K, PaymentStats>{};
+    for (final entry in raw.entries) {
+      if (entry.value.count <= 0 && entry.value.revenue == 0) continue;
+      result[entry.key] = PaymentStats(
+        count: entry.value.count < 0 ? 0 : entry.value.count,
+        revenue: entry.value.revenue,
+      );
+    }
+    return result;
+  }
+
+  final byPayment = finalizeBuckets(rawByPayment);
+  final byBankAccount = finalizeBuckets(rawByBankAccount);
+
+  // Aggregate items by product — void items carry negative quantity/subtotal
+  // so refunded items net out cleanly; topItems keeps items with totalQty > 0.
   final accByProduct = <String, _ItemAcc>{};
   for (final it in items) {
     final acc = accByProduct[it.productId] ??
@@ -174,19 +201,21 @@ DailyReport buildReport({
   }
 
   final topItems = accByProduct.entries
-      .map((e) => TopItem(
-            productId: e.key,
-            name: e.value.name,
-            totalQty: e.value.qty,
-            totalRevenue: e.value.revenue,
-          ))
+      .map(
+        (e) => TopItem(
+          productId: e.key,
+          name: e.value.name,
+          totalQty: e.value.qty,
+          totalRevenue: e.value.revenue,
+        ),
+      )
       .toList()
     ..sort((a, b) => b.totalRevenue.compareTo(a.totalRevenue));
 
   return DailyReport(
     preset: preset,
     range: range,
-    transactionCount: transactions.length,
+    transactionCount: netTransactionCount < 0 ? 0 : netTransactionCount,
     totalRevenue: totalRevenue,
     byPayment: byPayment,
     byBankAccount: byBankAccount,
@@ -232,7 +261,7 @@ Future<DailyReport?> dailyReport(DailyReportRef ref) async {
   final range = selection.range;
 
   final dao = ref.watch(transactionDaoProvider);
-  final txns = await dao.getCompletedInRange(
+  final txns = await dao.getAllInRange(
     branchId: branch.id,
     start: range.start,
     end: range.end,

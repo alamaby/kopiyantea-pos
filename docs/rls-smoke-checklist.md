@@ -108,3 +108,114 @@ curl -v "$URL/rest/v1/products?limit=1" \
   WHERE tablename IN ('products', 'branches', 'transactions');
   ```
 - Report temuan ke channel #engineering dan tambahkan ke `docs/adr/` bila perlu policy adjustment.
+
+---
+
+## Pre-S-15 Security Hardening Checks (Plan 002)
+
+Query `SELECT` read-only berikut dijalankan (via MCP read-only atau SQL Editor) setelah `20260615000000_rls_rewrite_multitenant.sql` dan `20261208000001_security_rls_rpc_hardening.sql` diterapkan untuk memastikan seluruh celah multi-tenant telah tertutup.
+
+### Cek P2-1 — Tidak ada policy legacy permisif yang tersisa
+
+Memastikan 9 policy single-tenant yang sebelumnya terlewat (`pending_invitations_owner_all`, 6 policy modifier, dan 2 policy duplikat `tx_item_options_*`) serta `app_users_delete` sudah tidak ada di `pg_policies`.
+
+```sql
+SELECT schemaname, tablename, policyname, cmd
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND policyname IN (
+    'pending_invitations_owner_all',
+    'option_groups_select_all',
+    'option_groups_write_owner',
+    'options_select_all',
+    'options_write_owner',
+    'pog_select_all',
+    'pog_write_owner',
+    'tx_item_options_select',
+    'tx_item_options_insert',
+    'app_users_delete'
+  )
+ORDER BY tablename, policyname;
+```
+
+**Ekspektasi:** 0 rows.
+**Gagal jika:** Ada baris yang muncul — berarti policy permisif legacy masih aktif dan digabung `OR` dengan policy multi-tenant.
+
+### Cek P2-2 — Role `anon` tidak memiliki hak `EXECUTE` pada `claim_invitation_code` dan 6 SaaS helper
+
+```sql
+SELECT
+  fn_sig,
+  has_function_privilege('anon', fn_sig, 'EXECUTE')          AS anon_can_execute,
+  has_function_privilege('authenticated', fn_sig, 'EXECUTE') AS auth_can_execute
+FROM unnest(ARRAY[
+  'public.claim_invitation_code(text, uuid)',
+  'public.branch_org_id(uuid)',
+  'public.current_user_org_role(uuid)',
+  'public.current_user_is_org_member(uuid)',
+  'public.current_user_can_manage_org(uuid)',
+  'public.current_user_has_branch_access(uuid)',
+  'public.current_user_can_manage_branch(uuid)'
+]) AS fn_sig
+ORDER BY fn_sig;
+```
+
+**Ekspektasi:** 7 rows; semua baris memiliki `anon_can_execute = false` dan `auth_can_execute = true`.
+**Gagal jika:** Ada baris dengan `anon_can_execute = true` (atau `auth_can_execute = false`).
+
+### Cek P2-3 — Tabel billing/entitlement read-only untuk client & hierarki `organization_members`
+
+Memastikan tidak ada write policy (`cmd <> 'SELECT'`) untuk role `authenticated` pada tabel billing/metering, serta policy hierarki `owner` vs `admin` pada `organization_members` terpasang benar.
+
+```sql
+-- 1) Harus 0 rows: tidak boleh ada write policy untuk authenticated pada tabel billing/metering
+SELECT tablename, policyname, roles, cmd
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename IN (
+    'organization_subscriptions',
+    'branch_subscriptions',
+    'usage_counters',
+    'entitlement_events'
+  )
+  AND 'authenticated' = ANY(roles)
+  AND cmd <> 'SELECT'
+ORDER BY tablename, policyname;
+
+-- 2) Harus memuat organization_members_owner_write + organization_members_admin_manage_staff
+--    (dan TIDAK ada organization_members_admin_write)
+SELECT tablename, policyname, roles, cmd, qual, with_check
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename = 'organization_members'
+ORDER BY policyname;
+```
+
+**Ekspektasi:**
+- Query 1 mengembalikan **0 rows**.
+- Query 2 menampilkan `organization_members_admin_manage_staff`, `organization_members_owner_write`, dan `organization_members_select` (tanpa `organization_members_admin_write`).
+
+**Gagal jika:** Query 1 mengembalikan baris, atau `organization_members_admin_write` masih muncul pada Query 2.
+
+### Cek P2-4 — Guard triggers aktif di `pg_trigger` (non-internal)
+
+```sql
+SELECT
+  n.nspname AS schema_name,
+  c.relname AS table_name,
+  t.tgname  AS trigger_name,
+  t.tgenabled
+FROM pg_trigger t
+JOIN pg_class c     ON c.oid = t.tgrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE NOT t.tgisinternal
+  AND n.nspname = 'public'
+  AND t.tgname IN (
+    'trg_guard_app_users_self_update',
+    'trg_guard_organizations_protected_cols'
+  )
+ORDER BY c.relname, t.tgname;
+```
+
+**Ekspektasi:** 2 rows (`app_users.trg_guard_app_users_self_update` dan `organizations.trg_guard_organizations_protected_cols`) dengan `tgenabled = 'O'`.
+**Gagal jika:** Kurang dari 2 rows atau trigger dalam status disabled (`'D'`).

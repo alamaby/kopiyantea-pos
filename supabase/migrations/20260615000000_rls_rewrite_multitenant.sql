@@ -3,10 +3,18 @@
 -- Must run AFTER 20260613110000_multi_tenant_saas_expand.sql.
 --
 -- PATCH 2026-09-25 (pre-apply, never executed before): app_users_insert
--- uses auth.jwt()->>'email' instead of auth.users (authenticated has no
--- SELECT on auth.users → 42501). uba/invite self-claim policies need no
--- change: permissive policies combine with OR and the old self-claim
--- policies survive (Section 1 does not drop them).
+-- uses auth.jwt()->>'email' instead of querying the auth schema
+-- (authenticated has no SELECT on auth.users -> 42501).
+--
+-- PATCH 2026-12-08 (pre-apply, Plan 002 security hardening):
+--   1. Drop all 9 omitted legacy single-tenant policies (pending_invitations,
+--      option_groups, options, product_option_groups, transaction_item_options)
+--      plus 2 legacy self-claim policies and 5 defensive *_read_auth policies.
+--   2. Recreate hardened app_users_self_claim_insert (requires matching
+--      pending_invitations email + global_role) and uba_self_claim_insert
+--      (verifies branch belongs to invitation organization + branch_ids_csv).
+--   3. Remove app_users_delete (org admins remove users via organization_members,
+--      never by deleting global app_users rows).
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- SECTION 1 — Drop legacy single-tenant policies
@@ -70,6 +78,26 @@ drop policy if exists "company_settings owner delete" on public.company_settings
 drop policy if exists customer_point_ledger_select_all on public.customer_point_ledger;
 drop policy if exists customer_point_ledger_insert     on public.customer_point_ledger;
 drop policy if exists customer_point_ledger_delete_owner on public.customer_point_ledger;
+
+drop policy if exists pending_invitations_owner_all on public.pending_invitations;
+
+drop policy if exists option_groups_select_all    on public.option_groups;
+drop policy if exists option_groups_write_owner   on public.option_groups;
+drop policy if exists options_select_all          on public.options;
+drop policy if exists options_write_owner         on public.options;
+drop policy if exists pog_select_all              on public.product_option_groups;
+drop policy if exists pog_write_owner             on public.product_option_groups;
+drop policy if exists tx_item_options_select      on public.transaction_item_options;
+drop policy if exists tx_item_options_insert      on public.transaction_item_options;
+
+drop policy if exists app_users_self_claim_insert on public.app_users;
+drop policy if exists uba_self_claim_insert       on public.user_branch_access;
+
+drop policy if exists organizations_read_auth              on public.organizations;
+drop policy if exists organization_members_read_auth       on public.organization_members;
+drop policy if exists organization_subscriptions_read_auth on public.organization_subscriptions;
+drop policy if exists usage_counters_read_auth             on public.usage_counters;
+drop policy if exists company_settings_read_auth           on public.company_settings;
 
 -- Legacy helper functions are replaced below (wrappers around new helpers).
 
@@ -153,6 +181,20 @@ create policy app_users_insert on public.app_users
     (select organization_id from public.pending_invitations where email = (auth.jwt() ->> 'email') limit 1)
   ));
 
+-- Business rule: invitee first-time sign-in self-claim must match an existing
+-- pending_invitations row for their JWT email AND the exact invited global_role
+-- so an authenticated user cannot self-mint an elevated role without an invite.
+create policy app_users_self_claim_insert on public.app_users
+  for insert to authenticated
+  with check (
+    id = auth.uid()
+    and exists (
+      select 1 from public.pending_invitations pi
+       where lower(pi.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+         and pi.global_role = public.app_users.global_role
+    )
+  );
+
 create policy app_users_update on public.app_users
   for update to authenticated
   using (
@@ -174,16 +216,9 @@ create policy app_users_update on public.app_users
     )
   );
 
-create policy app_users_delete on public.app_users
-  for delete to authenticated
-  using (
-    exists (
-      select 1 from public.organization_members om
-       where om.user_id = public.app_users.id
-         and om.status = 'active'
-         and public.current_user_can_manage_org(om.organization_id)
-    )
-  );
+-- Intentionally no app_users_delete policy for authenticated users:
+-- app_users is a global identity profile shared across organizations; org admins
+-- remove users from their tenant via organization_members, not global app_users delete.
 
 -- ┌─ user_branch_access (junction — org via branch) ───────────────────────────
 create policy uba_select on public.user_branch_access
@@ -197,6 +232,22 @@ create policy uba_write on public.user_branch_access
   for all to authenticated
   using (public.current_user_can_manage_org(public.branch_org_id(branch_id)))
   with check (public.current_user_can_manage_org(public.branch_org_id(branch_id)));
+
+-- Business rule: invitee self-claim branch access is strictly scoped to branches
+-- owned by the invitation's organization (or null for legacy email invites) and
+-- explicitly listed in pending_invitations.branch_ids_csv.
+create policy uba_self_claim_insert on public.user_branch_access
+  for insert to authenticated
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1 from public.pending_invitations pi
+        join public.branches b on b.id = user_branch_access.branch_id
+       where lower(pi.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+         and (pi.organization_id is null or b.organization_id = pi.organization_id)
+         and (',' || pi.branch_ids_csv || ',') like ('%,' || user_branch_access.branch_id::text || ',%')
+    )
+  );
 
 -- ┌─ products (chain-wide) ────────────────────────────────────────────────────
 create policy products_select on public.products

@@ -349,8 +349,8 @@ class _QrisSection extends ConsumerWidget {
     final l10n = AppL10n.of(context);
     final cart = ref.watch(cartNotifierProvider);
     final branch = cart.branch;
-    final hasQr =
-        branch?.qrisImageUrl != null && branch!.qrisImageUrl!.isNotEmpty;
+    final qrisUrl = branch?.qrisImageUrl;
+    final hasQr = qrisUrl != null && qrisUrl.isNotEmpty;
     return Container(
       padding: const EdgeInsets.all(AppSpacing.lg),
       decoration: BoxDecoration(
@@ -381,7 +381,7 @@ class _QrisSection extends ConsumerWidget {
           AppButton(
             label: hasQr ? l10n.checkoutShowQris : l10n.checkoutQrisUnavailable,
             icon: Icons.qr_code_2_outlined,
-            onPressed: !hasQr || branch == null
+            onPressed: branch == null || !hasQr
                 ? null
                 : () => QrisDisplaySheet.show(
                       context,

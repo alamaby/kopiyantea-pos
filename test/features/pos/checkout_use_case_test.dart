@@ -20,7 +20,6 @@ void main() {
   const cashierId = 'u1';
   const productId = 'p1';
   const inventoryItemId = 'inv-milk';
-  const recipeId = 'rec-1';
 
   setUp(() async {
     db = AppDatabase.memory();

@@ -18,7 +18,6 @@ import '../../core/widgets/app_loading_indicator.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../auth/auth_provider.dart';
 import '../settings/branch_selection_provider.dart';
-import 'user_providers.dart';
 
 /// FEAT-006 — invite a new user (no [userId]) OR edit existing user.
 ///

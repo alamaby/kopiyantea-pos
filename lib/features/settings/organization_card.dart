@@ -189,7 +189,7 @@ class OrganizationCard extends ConsumerWidget {
   }
 
   void _openSwitcher(BuildContext context) {
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (_) => const OrganizationSwitcherBottomSheet(),

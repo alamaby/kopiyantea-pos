@@ -57,7 +57,7 @@ Future<TelemetrySnapshot> telemetrySnapshot(
     // ignore — diagnostic screen, not critical
   }
 
-  Future<int> rowCount(TableInfo table) async {
+  Future<int> rowCount(TableInfo<Table, Object?> table) async {
     final cnt = countAll();
     final row = await (db.selectOnly(table)..addColumns([cnt])).getSingle();
     return row.read(cnt) ?? 0;

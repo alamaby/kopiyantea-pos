@@ -46,6 +46,14 @@ class _ShiftClosingScreenState extends ConsumerState<ShiftClosingScreen> {
   double get _opening => double.tryParse(_openingCtrl.text.trim()) ?? 0;
   double get _counted => double.tryParse(_countedCtrl.text.trim()) ?? 0;
 
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void _setSaving(bool value) {
+    if (mounted) setState(() => _saving = value);
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppL10n.of(context);
@@ -223,7 +231,7 @@ class _ReconciliationCard extends ConsumerWidget {
                 keyboardType: TextInputType.number,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 textAlign: TextAlign.right,
-                onChanged: (_) => state.setState(() {}),
+                onChanged: (_) => state._refresh(),
                 decoration: const InputDecoration(
                   prefixText: 'Rp ',
                   isDense: true,
@@ -257,7 +265,7 @@ class _ReconciliationCard extends ConsumerWidget {
                 keyboardType: TextInputType.number,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 textAlign: TextAlign.right,
-                onChanged: (_) => state.setState(() {}),
+                onChanged: (_) => state._refresh(),
                 decoration: const InputDecoration(
                   prefixText: 'Rp ',
                   isDense: true,
@@ -343,7 +351,7 @@ class _ReconciliationCard extends ConsumerWidget {
     double expected,
     double variance,
   ) async {
-    state.setState(() => state._saving = true);
+    state._setSaving(true);
     final dao = ref.read(shiftClosingDaoProvider);
     final userId = ref.read(currentUserProvider)?.id;
     try {
@@ -368,9 +376,9 @@ class _ReconciliationCard extends ConsumerWidget {
       // Clear inputs for the next session.
       state._countedCtrl.clear();
       state._notesCtrl.clear();
-      state.setState(() {});
+      state._refresh();
     } finally {
-      if (state.mounted) state.setState(() => state._saving = false);
+      state._setSaving(false);
     }
   }
 }

@@ -507,7 +507,6 @@ class _MenuTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppL10n.of(context);
     final product = item.product;
     final bp = item.branchProduct;
     final pricing = _MenuPricing.from(item);

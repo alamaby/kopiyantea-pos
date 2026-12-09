@@ -1,13 +1,7 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
-import '../../core/database/database_provider.dart';
-import '../../core/database/daos/dao_providers.dart';
-import '../../core/database/daos/organization_dao.dart';
 import '../../core/database/app_database.dart';
 import '../../core/domain/enums.dart' as enums;
 import '../../core/theme/spacing.dart';
@@ -15,7 +9,6 @@ import '../../core/theme/typography.dart';
 import '../../core/utils/result.dart';
 import '../../core/widgets/app_button.dart';
 import '../../core/widgets/app_card.dart';
-import '../../core/widgets/app_text_field.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../auth/auth_provider.dart';
 import '../auth/auth_repository.dart';

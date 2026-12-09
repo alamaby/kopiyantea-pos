@@ -27,6 +27,7 @@ lib/l10n/generated/
 backup_supabase/
 .kimchi/
 .claude/
+advisor-plans/
 *.keystore
 *.jks
 key.properties

@@ -14,6 +14,18 @@ import '../../core/widgets/app_card.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../auth/auth_provider.dart';
 
+final _orgSubscriptionProvider =
+    FutureProvider.autoDispose.family<OrganizationSubscriptionRow?, String>(
+  (ref, orgId) =>
+      ref.watch(organizationDaoProvider).getOrganizationSubscription(orgId),
+);
+
+final _userOrganizationsProvider =
+    FutureProvider.autoDispose.family<List<OrganizationRow>, String>(
+  (ref, userId) =>
+      ref.watch(organizationDaoProvider).getOrganizationsForUser(userId),
+);
+
 /// FEAT-002 Stage 5 — Card shown in Settings displaying the current org info.
 /// Tapping opens the OrganizationSwitcherBottomSheet.
 class OrganizationCard extends ConsumerWidget {
@@ -208,15 +220,9 @@ class _SubscriptionTierBadge extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     if (orgId == null) return const SizedBox.shrink();
 
-    // Pull subscription asynchronously
-    final subscriptionAsync = ref.watch(
-      FutureProvider<OrganizationSubscriptionRow?>(
-        (ref) async {
-          final dao = ref.read(organizationDaoProvider);
-          return dao.getOrganizationSubscription(orgId!);
-        },
-      ),
-    );
+    // Pull subscription via top-level family provider (avoid recreating
+    // FutureProvider inside build on every rebuild).
+    final subscriptionAsync = ref.watch(_orgSubscriptionProvider(orgId!));
 
     return subscriptionAsync.when(
       loading: () => const SizedBox.shrink(),
@@ -333,9 +339,11 @@ class OrganizationSwitcherBottomSheet extends ConsumerWidget {
                   width: double.infinity,
                   child: OutlinedButton.icon(
                     onPressed: () {
+                      final router = GoRouter.of(context);
                       Navigator.pop(context);
-                      // Navigate to create org screen
-                      GoRouter.of(context).go('/onboarding/create');
+                      // Navigate to Settings-scoped route so authenticated
+                      // users aren't bounced off `/onboarding/*` by router.
+                      router.push('/more/settings/create-org');
                     },
                     icon: const Icon(Icons.add),
                     label: Text(l10n.settingsCreateNewOrganization),
@@ -366,14 +374,7 @@ class _OrganizationList extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final orgsAsync = ref.watch(
-      FutureProvider<List<OrganizationRow>>(
-        (ref) async {
-          final dao = ref.read(organizationDaoProvider);
-          return dao.getOrganizationsForUser(userId);
-        },
-      ),
-    );
+    final orgsAsync = ref.watch(_userOrganizationsProvider(userId));
 
     return orgsAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
@@ -457,7 +458,7 @@ class _OrganizationList extends ConsumerWidget {
                     actions: [
                       TextButton(
                         onPressed: () => Navigator.of(ctx).pop(false),
-                        child: Text(l10n.onboardingJoinSubmit),
+                        child: Text(l10n.actionCancel),
                       ),
                       ElevatedButton(
                         onPressed: () => Navigator.of(ctx).pop(true),
@@ -466,7 +467,7 @@ class _OrganizationList extends ConsumerWidget {
                     ],
                   ),
                 );
-                if (confirmed == true) {
+                if (confirmed == true && context.mounted) {
                   Navigator.pop(context);
                   // Trigger switch → purge → state update → bootstrap pending.
                   // Router will auto-redirect to /bootstrap.

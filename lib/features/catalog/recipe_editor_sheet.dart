@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -116,20 +118,32 @@ class _RecipeEditorSheetState extends ConsumerState<RecipeEditorSheet> {
     }
 
     final dao = ref.read(inventoryDaoProvider);
+    final recipeId =
+        _isEditing ? widget.existing!.recipe.id : const Uuid().v7();
     if (_isEditing) {
       await dao.updateRecipeQuantity(
-        recipeId: widget.existing!.recipe.id,
+        recipeId: recipeId,
         quantityRequired: qty,
       );
     } else {
       await dao.insertRecipe(ProductRecipesCompanion.insert(
-        id: const Uuid().v7(),
+        id: recipeId,
         productId: widget.productId,
         branchId: widget.branchId,
         inventoryItemId: item.id,
         quantityRequired: qty,
       ));
     }
+    // Business rule: recipe additions and quantity updates must enqueue to
+    // outbox so ingredient deduction stays consistent across POS devices.
+    await ref.read(outboxDaoProvider).enqueue(
+          OutboxItemsCompanion.insert(
+            id: const Uuid().v7(),
+            entityType: OutboxEntityType.productRecipe,
+            payload: jsonEncode({'id': recipeId}),
+            createdAt: DateTime.now(),
+          ),
+        );
     if (!mounted) return;
     Navigator.of(context).pop(true);
   }
@@ -158,9 +172,18 @@ class _RecipeEditorSheetState extends ConsumerState<RecipeEditorSheet> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await ref
-        .read(inventoryDaoProvider)
-        .deleteRecipe(widget.existing!.recipe.id);
+    final recipeId = widget.existing!.recipe.id;
+    await ref.read(inventoryDaoProvider).deleteRecipe(recipeId);
+    // Business rule: enqueue deleted recipe id so SyncRepository._pushProductRecipe
+    // detects the missing local row and propagates DELETE to Supabase.
+    await ref.read(outboxDaoProvider).enqueue(
+          OutboxItemsCompanion.insert(
+            id: const Uuid().v7(),
+            entityType: OutboxEntityType.productRecipe,
+            payload: jsonEncode({'id': recipeId}),
+            createdAt: DateTime.now(),
+          ),
+        );
     if (!mounted) return;
     Navigator.of(context).pop(true);
   }

@@ -949,42 +949,7 @@ class SyncRepository {
     return a.createdAt.compareTo(b.createdAt);
   }
 
-  int _outboxPushPriority(OutboxEntityType type) {
-    switch (type) {
-      case OutboxEntityType.appUser:
-      case OutboxEntityType.branch:
-      case OutboxEntityType.userBranchAccess:
-      case OutboxEntityType.pendingInvitation:
-        return 10;
-      case OutboxEntityType.customer:
-      case OutboxEntityType.bankAccount:
-        return 20;
-      case OutboxEntityType.customerPointLedger:
-      case OutboxEntityType.companySetting:
-        return 45;
-      case OutboxEntityType.category:
-      case OutboxEntityType.product:
-      case OutboxEntityType.branchProduct:
-      case OutboxEntityType.productRecipe:
-      case OutboxEntityType.optionGroup:
-      case OutboxEntityType.optionItem:
-      case OutboxEntityType.productOptionGroup:
-      case OutboxEntityType.inventoryItem:
-      case OutboxEntityType.receiptSetting:
-        return 30;
-      case OutboxEntityType.transaction:
-        return 40;
-      case OutboxEntityType.transactionItem:
-      case OutboxEntityType.inventoryMovement:
-        return 50;
-      case OutboxEntityType.heldOrder:
-        return 60;
-      case OutboxEntityType.shiftClosing:
-        return 60;
-      case OutboxEntityType.usageCounter:
-        return 70;
-    }
-  }
+  int _outboxPushPriority(OutboxEntityType type) => outboxPushPriority(type);
 
   Future<void> _pushTransaction(String txId) async {
     final sb = _sb!;
@@ -1285,7 +1250,10 @@ class SyncRepository {
           ..where((r) => r.id.equals(recipeId)))
         .getSingleOrNull();
     if (row == null) {
-      throw StateError('ProductRecipe $recipeId not found in local DB');
+      // Business rule: local recipe deletion must propagate as server DELETE
+      // so removed ingredients don't reappear on other devices or next pull.
+      await sb.from('product_recipes').delete().eq('id', recipeId);
+      return;
     }
     await sb.from('product_recipes').upsert(row.toSupabaseJson());
   }
@@ -1315,6 +1283,52 @@ class SyncRepository {
     const delaysSec = [1, 5, 30, 300, 1800];
     final idx = (attemptCount - 1).clamp(0, delaysSec.length - 1);
     return DateTime.now().add(Duration(seconds: delaysSec[idx]));
+  }
+}
+
+/// Deterministic push ordering for outbox items (lower number pushes first).
+///
+/// Business rule: parent catalog/inventory entities (`category`, `optionGroup`,
+/// `inventoryItem`, then `product` / `optionItem`) MUST have strictly lower
+/// priority numbers than child/junction tables (`branchProduct`,
+/// `productOptionGroup`, `productRecipe`, `receiptSetting`) so Postgres FK
+/// constraints never fail when parent and child rows are enqueued within the
+/// same millisecond.
+int outboxPushPriority(OutboxEntityType type) {
+  switch (type) {
+    case OutboxEntityType.appUser:
+    case OutboxEntityType.branch:
+    case OutboxEntityType.userBranchAccess:
+    case OutboxEntityType.pendingInvitation:
+      return 10;
+    case OutboxEntityType.customer:
+    case OutboxEntityType.bankAccount:
+      return 20;
+    case OutboxEntityType.category:
+    case OutboxEntityType.optionGroup:
+    case OutboxEntityType.inventoryItem:
+      return 25;
+    case OutboxEntityType.product:
+    case OutboxEntityType.optionItem:
+      return 28;
+    case OutboxEntityType.branchProduct:
+    case OutboxEntityType.productOptionGroup:
+    case OutboxEntityType.productRecipe:
+    case OutboxEntityType.receiptSetting:
+      return 32;
+    case OutboxEntityType.transaction:
+      return 40;
+    case OutboxEntityType.customerPointLedger:
+    case OutboxEntityType.companySetting:
+      return 45;
+    case OutboxEntityType.transactionItem:
+    case OutboxEntityType.inventoryMovement:
+      return 50;
+    case OutboxEntityType.heldOrder:
+    case OutboxEntityType.shiftClosing:
+      return 60;
+    case OutboxEntityType.usageCounter:
+      return 70;
   }
 }
 

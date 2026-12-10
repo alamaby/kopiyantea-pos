@@ -332,6 +332,13 @@ final routerProvider = Provider<GoRouter>((ref) {
         name: 'create-invite-code',
         builder: (_, __) => const CreateInviteCodeScreen(),
       ),
+      // FEAT-002 — allow already-authenticated users to create a 2nd+
+      // organization without hitting the `/onboarding/*` redirect bounce.
+      GoRoute(
+        path: '/more/settings/create-org',
+        name: 'createOrgFromSettings',
+        builder: (_, __) => const CreateOrgScreen(),
+      ),
       // FEAT-006 — user management.
       GoRoute(
         path: '/more/settings/users',

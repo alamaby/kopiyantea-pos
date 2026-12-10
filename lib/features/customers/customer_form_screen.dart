@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/database/app_database.dart';
 import '../../core/database/daos/dao_providers.dart';
+import '../../core/domain/enums.dart';
 import '../../core/theme/colors.dart';
 import '../../core/theme/radius.dart';
 import '../../core/theme/spacing.dart';
@@ -145,6 +148,17 @@ class _CustomerFormScreenState extends ConsumerState<CustomerFormScreen> {
         ),
       );
     }
+    // Business rule: customers created/edited outside checkout must still
+    // sync to Supabase so loyalty profiles survive org switches and appear
+    // on other POS devices.
+    await ref.read(outboxDaoProvider).enqueue(
+          OutboxItemsCompanion.insert(
+            id: const Uuid().v7(),
+            entityType: OutboxEntityType.customer,
+            payload: jsonEncode({'id': savedCustomerId}),
+            createdAt: now,
+          ),
+        );
     final savedCustomer = await dao.getById(savedCustomerId);
     if (!mounted) return;
     Navigator.of(context).pop(savedCustomer);

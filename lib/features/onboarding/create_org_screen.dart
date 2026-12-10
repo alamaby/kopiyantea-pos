@@ -48,13 +48,14 @@ class _CreateOrgScreenState extends ConsumerState<CreateOrgScreen> {
 
     try {
       final auth = ref.read(authProvider);
+      final isAlreadyAuthenticated = auth is Authenticated;
       final currentUser = switch (auth) {
         NeedsOnboarding(:final user) => user,
+        Authenticated(:final user) => user,
         _ => null,
       };
 
       if (currentUser == null) {
-        // Should not happen - only needsOnboarding users reach this screen
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(AppL10n.of(context).createOrgFailed)),
@@ -119,50 +120,89 @@ class _CreateOrgScreenState extends ConsumerState<CreateOrgScreen> {
       );
 
       final orgDao = ref.read(organizationDaoProvider);
-      await orgDao.upsertOrganization(org);
-      await orgDao.upsertOrganizationMember(member);
-
-      // Persist the RPC-provisioned main branch + owner access locally right
-      // away so Bootstrap and POS find an active branch even before the first
-      // pull finishes, and pre-select it in device settings.
+      final branchDao = ref.read(branchDaoProvider);
+      final settingsNotifier = ref.read(settingsNotifierProvider.notifier);
       final mainBranchId = created.mainBranchId;
-      if (mainBranchId != null) {
-        final branchDao = ref.read(branchDaoProvider);
-        await branchDao.upsertBranch(
-          BranchesCompanion.insert(
-            id: mainBranchId,
-            name: created.mainBranchName ?? 'Cabang Utama',
-            address: Value(address.isEmpty ? null : address),
-            phone: Value(phone.isEmpty ? null : phone),
-            organizationId: Value(created.organizationId),
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
-        await branchDao.upsertUserBranchAccess(
-          UserBranchAccessesCompanion.insert(
-            userId: currentUser.id,
-            branchId: mainBranchId,
-          ),
-        );
+
+      if (isAlreadyAuthenticated) {
+        // Business rule: switching from an existing organization to a newly
+        // created 2nd organization MUST purge the previous tenant's local
+        // Drift tables (`switchOrganization` runs `clearOrganizationData()`
+        // atomically) before landing on `/bootstrap`, so zero rows from Org A
+        // bleed into Org B.
         await ref
-            .read(settingsNotifierProvider.notifier)
-            .setSelectedBranch(mainBranchId);
-      }
+            .read(authProvider.notifier)
+            .switchOrganization(created.organizationId);
 
-      // 3. Mark bootstrap pending BEFORE transitioning auth to Authenticated.
-      //    Business rule: GoRouter listens to authProvider and redirects
-      //    immediately on state change; marking bootstrap pending first
-      //    guarantees the redirect lands on /bootstrap instead of flashing /pos
-      //    with an un-synced org database.
-      ref.read(bootstrapProvider.notifier).markPending();
-
-      // 4. Transition auth state to authenticated with the new orgId
-      //    (data will be synced when bootstrap runs + periodic bg sync)
-      await ref.read(authProvider.notifier).completeOnboarding(
-            organizationId: org.id,
-            organizationName: org.name,
+        // Cache the newly created org + owner membership + RPC-provisioned
+        // main branch into the now-clean local DB ahead of `/bootstrap`.
+        await orgDao.upsertOrganization(org);
+        await orgDao.upsertOrganizationMember(member);
+        if (mainBranchId != null) {
+          await branchDao.upsertBranch(
+            BranchesCompanion.insert(
+              id: mainBranchId,
+              name: created.mainBranchName ?? 'Cabang Utama',
+              address: Value(address.isEmpty ? null : address),
+              phone: Value(phone.isEmpty ? null : phone),
+              organizationId: Value(created.organizationId),
+              createdAt: now,
+              updatedAt: now,
+            ),
           );
+          await branchDao.upsertUserBranchAccess(
+            UserBranchAccessesCompanion.insert(
+              userId: currentUser.id,
+              branchId: mainBranchId,
+            ),
+          );
+          await settingsNotifier.setSelectedBranch(mainBranchId);
+        }
+        if (mounted) {
+          ref.invalidate(currentOrganizationProvider);
+        }
+      } else {
+        await orgDao.upsertOrganization(org);
+        await orgDao.upsertOrganizationMember(member);
+
+        // Persist the RPC-provisioned main branch + owner access locally right
+        // away so Bootstrap and POS find an active branch even before the first
+        // pull finishes, and pre-select it in device settings.
+        if (mainBranchId != null) {
+          await branchDao.upsertBranch(
+            BranchesCompanion.insert(
+              id: mainBranchId,
+              name: created.mainBranchName ?? 'Cabang Utama',
+              address: Value(address.isEmpty ? null : address),
+              phone: Value(phone.isEmpty ? null : phone),
+              organizationId: Value(created.organizationId),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+          await branchDao.upsertUserBranchAccess(
+            UserBranchAccessesCompanion.insert(
+              userId: currentUser.id,
+              branchId: mainBranchId,
+            ),
+          );
+          await settingsNotifier.setSelectedBranch(mainBranchId);
+        }
+
+        // 3. Mark bootstrap pending BEFORE transitioning auth to Authenticated.
+        //    Business rule: GoRouter listens to authProvider and redirects
+        //    immediately on state change; marking bootstrap pending first
+        //    guarantees the redirect lands on /bootstrap instead of flashing /pos
+        //    with an un-synced org database.
+        ref.read(bootstrapProvider.notifier).markPending();
+
+        // 4. Transition auth state to authenticated with the new orgId
+        //    (data will be synced when bootstrap runs + periodic bg sync)
+        await ref.read(authProvider.notifier).completeOnboarding(
+              organizationId: org.id,
+              organizationName: org.name,
+            );
+      }
 
       if (mounted) {
         final l10n = AppL10n.of(context);
@@ -196,7 +236,13 @@ class _CreateOrgScreenState extends ConsumerState<CreateOrgScreen> {
         title: Text(l10n.createOrgTitle),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.go('/onboarding'),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/onboarding');
+            }
+          },
         ),
       ),
       body: Form(

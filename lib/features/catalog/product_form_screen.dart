@@ -154,6 +154,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
       return;
     }
     String savedProductId;
+    final createdBranchIds = <String>[];
     if (_existing == null) {
       // Create master + propagate to all active branches.
       final id = const Uuid().v7();
@@ -178,6 +179,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
             branchId: b.id,
           ),
         );
+        createdBranchIds.add(b.id);
       }
       savedProductId = id;
     } else {
@@ -206,6 +208,23 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
       payload: jsonEncode({'id': savedProductId}),
       createdAt: now,
     ));
+
+    // Business rule: newly created products must also sync their initial
+    // branch_products rows so other POS devices see the product linked to
+    // active branches instead of orphaned in the master catalog.
+    for (final branchId in createdBranchIds) {
+      await outboxDao.enqueue(
+        OutboxItemsCompanion.insert(
+          id: const Uuid().v7(),
+          entityType: OutboxEntityType.branchProduct,
+          payload: jsonEncode({
+            'product_id': savedProductId,
+            'branch_id': branchId,
+          }),
+          createdAt: now,
+        ),
+      );
+    }
 
     if (!mounted) return;
     Navigator.of(context).pop();

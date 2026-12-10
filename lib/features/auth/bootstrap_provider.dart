@@ -99,6 +99,10 @@ class Bootstrap extends _$Bootstrap {
         organizationId: orgId,
       );
 
+      // Refresh cached organization metadata after pull completes so widgets
+      // (e.g. OrganizationCard) read the newly hydrated row instead of a stale
+      // null cached while the table was empty post-purge.
+      ref.invalidate(currentOrganizationProvider);
       state = const BootstrapState.complete();
     } catch (e) {
       state = BootstrapState.failed(

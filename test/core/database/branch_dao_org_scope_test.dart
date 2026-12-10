@@ -69,4 +69,35 @@ void main() {
   test('returns empty for user without membership', () async {
     expect(await dao.getBranchIdsForUserInOrg('u-noaccess', 'org-1'), isEmpty);
   });
+
+  test('excludes branches belonging to another organization', () async {
+    await db.into(db.organizations).insert(
+          OrganizationsCompanion.insert(
+            id: 'org-2',
+            name: 'Org Dua',
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    await db.into(db.branches).insert(
+          BranchesCompanion.insert(
+            id: 'b-org2',
+            name: 'Cabang Org 2',
+            organizationId: const Value('org-2'),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    await db.into(db.userBranchAccesses).insert(
+          UserBranchAccessesCompanion.insert(
+            userId: 'u1',
+            branchId: 'b-org2',
+            roleAtBranch: const Value(BranchRole.cashier),
+          ),
+        );
+
+    final branchIds = await dao.getBranchIdsForUserInOrg('u1', 'org-1');
+    expect(branchIds, contains('b1'));
+    expect(branchIds, isNot(contains('b-org2')));
+  });
 }

@@ -79,10 +79,11 @@ class BranchDao extends DatabaseAccessor<AppDatabase> with _$BranchDaoMixin {
       (select(userBranchAccesses)..where((a) => a.userId.equals(userId)))
           .get();
 
-  /// FEAT-002 Phase 7 — returns branch IDs the user can access in the given org.
-  /// Local Branches has no organization_id (single-tenant Drift schema).
-  /// Scope check: user must be active member of orgId, then return all
-  /// branchIds the user can access. Preserves single-tenant behavior.
+  /// FEAT-002 Phase 7/8 — returns branch IDs the user can access in [orgId].
+  ///
+  /// Enforces `branches.organization_id` (schema v24) so a multi-org user
+  /// cannot access branches belonging to another organization, while still
+  /// allowing legacy unbackfilled branches where `organization_id IS NULL`.
   Future<List<String>> getBranchIdsForUserInOrg(
     String userId,
     String orgId,
@@ -98,9 +99,19 @@ class BranchDao extends DatabaseAccessor<AppDatabase> with _$BranchDaoMixin {
       ],
     ).getSingleOrNull();
     if (member == null) return <String>[];
+    // Join `branches` and scope by `organization_id` so cross-tenant branch
+    // memberships never leak into another org's sync/POS context; permit NULL
+    // for backward compatibility with pre-v24 unbackfilled rows.
     final rows = await customSelect(
-      'SELECT branch_id FROM user_branch_accesses WHERE user_id = ?',
-      variables: [Variable<String>(userId)],
+      'SELECT uba.branch_id '
+      'FROM user_branch_accesses uba '
+      'JOIN branches b ON b.id = uba.branch_id '
+      'WHERE uba.user_id = ? '
+      '  AND (b.organization_id = ? OR b.organization_id IS NULL)',
+      variables: [
+        Variable<String>(userId),
+        Variable<String>(orgId),
+      ],
     ).get();
 
     return rows.map((row) => row.read<String>('branch_id')).toList();

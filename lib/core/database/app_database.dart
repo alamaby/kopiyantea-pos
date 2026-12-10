@@ -483,45 +483,60 @@ CREATE TABLE IF NOT EXISTS usage_counters (
 ''');
   }
 
-  /// FEAT-002 Phase 7 — purge all organization-scoped local data.
+  /// FEAT-002 Phase 7 — purge all organization-scoped local data atomically.
   ///
-  /// Called during org switch so the user never sees stale products,
-  /// transactions, or branches from a previous organization.
+  /// Called during sign-out and org switch so a subsequent user or tenant on
+  /// a shared POS device never sees stale products, transactions, branches,
+  /// or branding (`company_settings`) from a previous organization.
   ///
-  /// Tables are deleted in child→parent order to respect FK constraints.
-  /// Tables retained: app_users, subscription_plans, outbox_items,
-  /// company_settings (global single-row).
+  /// Runs inside a single SQLite transaction in strict child → parent order so
+  /// `PRAGMA foreign_keys = ON` never fails mid-purge and leaves a half-wiped
+  /// database. Tables retained: `app_users`, `subscription_plans`, and
+  /// `outbox_items` (so unsynced offline transactions are never silently
+  /// dropped).
   Future<void> clearOrganizationData() async {
-    // Raw-SQL tables may be missing on DBs created fresh at schemaVersion 23
-    // before usage_counters was added to onCreate — ensure it exists first.
-    // Idempotent (CREATE TABLE IF NOT EXISTS), no version bump needed.
+    // Raw-SQL tables may be missing on legacy DBs created before these tables
+    // existed in onCreate — ensure both exist idempotently before deleting.
     await _createUsageCountersTable();
-    // ── Drift tables (child → parent) ────────────────────────────────────────
-    await customStatement('DELETE FROM transaction_item_options');
-    await customStatement('DELETE FROM transaction_items');
-    await customStatement('DELETE FROM inventory_movements');
-    await customStatement('DELETE FROM product_recipes');
-    await customStatement('DELETE FROM branch_products');
-    await customStatement('DELETE FROM product_option_groups');
-    await customStatement('DELETE FROM options');
-    await customStatement('DELETE FROM option_groups');
-    await customStatement('DELETE FROM categories');
-    await customStatement('DELETE FROM products');
-    await customStatement('DELETE FROM inventory_items');
-    await customStatement('DELETE FROM receipt_settings');
-    await customStatement('DELETE FROM bank_accounts');
-    await customStatement('DELETE FROM customer_point_ledgers');
-    await customStatement('DELETE FROM customers');
-    await customStatement('DELETE FROM user_branch_accesses');
-    await customStatement('DELETE FROM branches');
-    await customStatement('DELETE FROM pending_invitations');
-    await customStatement('DELETE FROM held_orders');
-    await customStatement('DELETE FROM shift_closings');
+    await _createCompanySettingsTable();
 
-    // ── Raw-SQL tables (org-scoped) ────────────────────────────────────────
-    await customStatement('DELETE FROM organization_members');
-    await customStatement('DELETE FROM organization_subscriptions');
-    await customStatement('DELETE FROM usage_counters');
-    await customStatement('DELETE FROM organizations');
+    // Wrap the entire purge in a transaction so multi-tenant isolation is
+    // all-or-nothing and cannot leave orphaned/partial tenant state on error.
+    await transaction(() async {
+      // Delete leaf/child records before parent tables (especially
+      // `transactions`, `held_orders`, and `shift_closings` before `branches`
+      // and `customers`) because Transactions.branchId/customerId enforce FK
+      // constraints without ON DELETE CASCADE.
+      await customStatement('DELETE FROM transaction_item_options');
+      await customStatement('DELETE FROM transaction_items');
+      await customStatement('DELETE FROM customer_point_ledgers');
+      await customStatement('DELETE FROM inventory_movements');
+      await customStatement('DELETE FROM held_orders');
+      await customStatement('DELETE FROM shift_closings');
+      await customStatement('DELETE FROM transactions');
+      await customStatement('DELETE FROM product_recipes');
+      await customStatement('DELETE FROM branch_products');
+      await customStatement('DELETE FROM product_option_groups');
+      await customStatement('DELETE FROM options');
+      await customStatement('DELETE FROM option_groups');
+      await customStatement('DELETE FROM categories');
+      await customStatement('DELETE FROM products');
+      await customStatement('DELETE FROM inventory_items');
+      await customStatement('DELETE FROM receipt_settings');
+      await customStatement('DELETE FROM bank_accounts');
+      await customStatement('DELETE FROM customers');
+      await customStatement('DELETE FROM user_branch_accesses');
+      await customStatement('DELETE FROM pending_invitations');
+      await customStatement('DELETE FROM branches');
+
+      // ── Org-scoped tenant metadata & branding ────────────────────────────
+      await customStatement('DELETE FROM organization_members');
+      await customStatement('DELETE FROM organization_subscriptions');
+      await customStatement('DELETE FROM usage_counters');
+      // Org-scoped receipt logo/branding — purged to prevent cross-tenant
+      // visual bleed; re-pulled by Bootstrap on next org hydration.
+      await customStatement('DELETE FROM company_settings');
+      await customStatement('DELETE FROM organizations');
+    });
   }
 }

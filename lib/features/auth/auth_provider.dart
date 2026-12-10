@@ -7,10 +7,12 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 
 import '../../core/database/app_database.dart';
-import '../../core/database/database_provider.dart';
 import '../../core/database/daos/dao_providers.dart';
+import '../../core/database/database_provider.dart';
 import '../../core/sync/sync_provider.dart';
 import '../../core/utils/result.dart';
+import '../pos/cart_provider.dart';
+import '../settings/settings_provider.dart';
 import 'auth_repository.dart';
 import 'bootstrap_provider.dart';
 
@@ -184,6 +186,15 @@ class Auth extends _$Auth {
   Future<void> signOut() async {
     final repo = ref.read(authRepositoryProvider);
     await repo.signOut();
+    // Enforce tenant isolation on shared POS devices: wipe active cart,
+    // held-order pointer, persisted branch selection, and local org-scoped DB
+    // rows before flipping to unauthenticated so the next user never sees
+    // leftover data from the previous account/organization.
+    ref.read(cartNotifierProvider.notifier).clear();
+    ref.invalidate(cartNotifierProvider);
+    await ref.read(settingsNotifierProvider.notifier).setSelectedBranch(null);
+    await ref.read(databaseProvider).clearOrganizationData();
+    ref.invalidate(currentOrganizationProvider);
     // Clear bootstrap state so a future sign-in starts from `complete` and
     // the markPending in signIn drives the post-login pull.
     ref.read(bootstrapProvider.notifier).reset();
@@ -225,17 +236,29 @@ class Auth extends _$Auth {
     }
     if (current.organizationId == newOrgId) return;
 
-    _log.i('[Auth] purging local data for org switch $current.organizationId → $newOrgId');
+    _log.i(
+      '[Auth] purging local data for org switch '
+      '${current.organizationId} → $newOrgId',
+    );
+    // Clear in-memory cart, held-order pointer, and persisted branch selection
+    // alongside the local DB purge so the target organization never inherits
+    // items or a branch ID from the previous tenant.
+    ref.read(cartNotifierProvider.notifier).clear();
+    ref.invalidate(cartNotifierProvider);
+    await ref.read(settingsNotifierProvider.notifier).setSelectedBranch(null);
     await ref.read(databaseProvider).clearOrganizationData();
 
+    // Mark bootstrap pending BEFORE updating auth state so GoRouter redirects
+    // straight to /bootstrap on the first state change and never renders /pos
+    // with an empty/stale branchId.
+    ref.read(bootstrapProvider.notifier).markPending();
     state = AuthState.authenticated(
       user: current.user,
-      branchId: current.branchId,
+      branchId: '',
       organizationId: newOrgId,
     );
+    ref.invalidate(currentOrganizationProvider);
     _log.i('[Auth] switched org → $newOrgId');
-
-    ref.read(bootstrapProvider.notifier).markPending();
   }
 }
 

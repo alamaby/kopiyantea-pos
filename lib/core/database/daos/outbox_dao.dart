@@ -89,17 +89,26 @@ class OutboxDao extends DatabaseAccessor<AppDatabase> with _$OutboxDaoMixin {
         ),
       );
 
+  /// Records a failed sync push attempt and increments `attemptCount` inside a
+  /// transaction so exponential backoff advances across retries and the Outbox
+  /// Queue UI displays accurate retry counts rather than staying stuck at 0.
   Future<void> markFailed(
     String id, {
     required String error,
     required DateTime nextRetry,
   }) =>
-      (update(outboxItems)..where((o) => o.id.equals(id))).write(
-        OutboxItemsCompanion(
-          status: Value(OutboxStatus.failed),
-          lastError: Value(error),
-          nextRetryAt: Value(nextRetry),
-          attemptCount: const Value.absent(),
-        ),
-      );
+      transaction(() async {
+        final current = await (select(outboxItems)
+              ..where((o) => o.id.equals(id)))
+            .getSingleOrNull();
+        if (current == null) return;
+        await (update(outboxItems)..where((o) => o.id.equals(id))).write(
+          OutboxItemsCompanion(
+            status: const Value(OutboxStatus.failed),
+            lastError: Value(error),
+            nextRetryAt: Value(nextRetry),
+            attemptCount: Value(current.attemptCount + 1),
+          ),
+        );
+      });
 }

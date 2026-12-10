@@ -109,6 +109,34 @@ void main() {
       expect(row.status, OutboxStatus.failed);
       expect(row.lastError, 'boom');
       expect(row.nextRetryAt, retry);
+      expect(row.attemptCount, 1);
+    });
+
+    test('markFailed increments attemptCount on consecutive failures',
+        () async {
+      await dao.enqueue(_make(id: 'a'));
+      final initial = await (db.select(db.outboxItems)
+            ..where((o) => o.id.equals('a')))
+          .getSingle();
+      expect(initial.attemptCount, 0);
+
+      final retry1 = DateTime(2026, 5, 20, 12);
+      await dao.markFailed('a', error: 'err-1', nextRetry: retry1);
+      final afterFirst = await (db.select(db.outboxItems)
+            ..where((o) => o.id.equals('a')))
+          .getSingle();
+      expect(afterFirst.attemptCount, 1);
+      expect(afterFirst.lastError, 'err-1');
+      expect(afterFirst.nextRetryAt, retry1);
+
+      final retry2 = DateTime(2026, 5, 20, 12, 5);
+      await dao.markFailed('a', error: 'err-2', nextRetry: retry2);
+      final afterSecond = await (db.select(db.outboxItems)
+            ..where((o) => o.id.equals('a')))
+          .getSingle();
+      expect(afterSecond.attemptCount, 2);
+      expect(afterSecond.lastError, 'err-2');
+      expect(afterSecond.nextRetryAt, retry2);
     });
   });
 

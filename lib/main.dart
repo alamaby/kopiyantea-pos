@@ -14,6 +14,8 @@ import 'core/database/database_provider.dart';
 import 'core/l10n/locale_provider.dart';
 import 'core/logging/app_logger.dart';
 import 'core/network/pinned_http_client.dart';
+import 'core/storage/secure_storage.dart';
+import 'core/storage/secure_supabase_storage.dart';
 import 'core/sync/background_sync.dart';
 import 'core/theme/app_theme.dart';
 import 'features/settings/settings_provider.dart';
@@ -69,6 +71,7 @@ Future<void> main() async {
 
   // 3. Supabase — best-effort. App must boot even when offline / Supabase down.
   try {
+    final secureStorage = SecureStorage();
     await Supabase.initialize(
       url: Env.supabaseUrl,
       // SDK param name is historical; we feed our publishable key here.
@@ -77,6 +80,18 @@ Future<void> main() async {
       // HTTP request validates the TLS leaf against the allowlist. When
       // empty (dev), falls back to default http.Client.
       httpClient: buildPinnedHttpClient(Env.certFingerprints),
+      // Encrypted auth storage (ADR-0010): persist Supabase sessions and PKCE
+      // code verifiers in FlutterSecureStorage instead of plaintext
+      // SharedPreferences, migrating any legacy session once on boot.
+      authOptions: FlutterAuthClientOptions(
+        localStorage: SecureSupabaseLocalStorage(
+          secureStorage: secureStorage,
+          legacyPrefsKey: legacySupabaseSessionKey(Env.supabaseUrl),
+        ),
+        pkceAsyncStorage: SecureGotrueAsyncStorage(
+          secureStorage: secureStorage,
+        ),
+      ),
     );
     log.i('Supabase initialized for ${Env.appEnv} '
         '(pinning: ${Env.certFingerprints.isNotEmpty ? "on" : "off"})');

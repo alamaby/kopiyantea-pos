@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:drift/drift.dart' show InsertMode, Value;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -28,6 +29,125 @@ class PushSummary {
   const PushSummary({required this.pushed, required this.failed});
   final int pushed;
   final int failed;
+}
+
+/// Ensures every `cashier_id` referenced by [txList] exists in local `app_users`
+/// before upserting [txList] into Drift's `transactions` table.
+///
+/// Business rule: multi-cashier POS branches pull transactions rung up by
+/// teammates and former staff. Because `transactions.cashier_id` enforces a
+/// strict SQLite FK to `app_users(id)`, missing cashiers are fetched via
+/// [fetchUsersByIds] first, and any still-unresolvable ID (e.g. a removed
+/// former employee excluded by RLS) gets an inactive local placeholder so
+/// historical sales & reports remain intact instead of crashing sync.
+Future<({List<String> upsertedTxIds, int upserted, int errors})>
+    upsertPulledTransactions({
+  required AppDatabase db,
+  required List<Map<String, dynamic>> txList,
+  required Future<List<Map<String, dynamic>>> Function(List<String> ids)
+      fetchUsersByIds,
+  Logger? logger,
+}) async {
+  if (txList.isEmpty) {
+    return (upsertedTxIds: <String>[], upserted: 0, errors: 0);
+  }
+
+  final cashierIds = <String>{
+    for (final json in txList)
+      if (json['cashier_id'] is String &&
+          (json['cashier_id'] as String).trim().isNotEmpty)
+        json['cashier_id'] as String,
+  };
+
+  if (cashierIds.isNotEmpty) {
+    final existingUsers = await (db.select(db.appUsers)
+          ..where((u) => u.id.isIn(cashierIds)))
+        .get();
+    final existingIds = existingUsers.map((u) => u.id).toSet();
+    final missingIds = cashierIds.difference(existingIds);
+
+    if (missingIds.isNotEmpty) {
+      try {
+        final fetched = await fetchUsersByIds(missingIds.toList());
+        for (final userJson in fetched) {
+          try {
+            final userId = userJson['id'] as String?;
+            await db
+                .into(db.appUsers)
+                .insertOnConflictUpdate(appUserFromJson(userJson));
+            if (userId != null) {
+              missingIds.remove(userId);
+            }
+          } catch (e) {
+            logger?.w(
+              '[Sync] upsert fetched cashier failed (will use placeholder)',
+              error: e,
+            );
+          }
+        }
+      } catch (e) {
+        logger?.w(
+          '[Sync] fetchUsersByIds failed (falling back to placeholders)',
+          error: e,
+        );
+      }
+
+      // Business rule: former staff removed from organization_members may be
+      // hidden by RLS while their historical transactions remain. Insert an
+      // inactive placeholder with epoch timestamps using insertOrIgnore so we
+      // never overwrite a real profile and pullMasterData can still upgrade it
+      // later if the user is re-invited.
+      if (missingIds.isNotEmpty) {
+        final fallbackTime =
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+        for (final missingId in missingIds) {
+          var snapshotName = 'Former Staff';
+          for (final tx in txList) {
+            if (tx['cashier_id'] == missingId) {
+              final raw = tx['cashier_name_snapshot'] as String?;
+              if (raw != null && raw.trim().isNotEmpty) {
+                snapshotName = raw.trim();
+                break;
+              }
+            }
+          }
+          await db.into(db.appUsers).insert(
+                AppUsersCompanion.insert(
+                  id: missingId,
+                  fullName: snapshotName,
+                  globalRole: GlobalRole.cashier,
+                  isActive: const Value(false),
+                  createdAt: fallbackTime,
+                  updatedAt: fallbackTime,
+                ),
+                mode: InsertMode.insertOrIgnore,
+              );
+        }
+      }
+    }
+  }
+
+  final upsertedTxIds = <String>[];
+  var upserted = 0;
+  var errors = 0;
+
+  for (final json in txList) {
+    try {
+      await db
+          .into(db.transactions)
+          .insertOnConflictUpdate(transactionFromJson(json));
+      upsertedTxIds.add(json['id'] as String);
+      upserted++;
+    } catch (e) {
+      logger?.w(
+        '[Sync] pull transaction row failed (skipping ${json['id']})',
+        error: e,
+      );
+      errors++;
+    }
+  }
+
+  return (upsertedTxIds: upsertedTxIds, upserted: upserted, errors: errors);
 }
 
 /// Orchestrates pull (Supabase → local Drift) + push (local → Supabase).
@@ -217,6 +337,24 @@ class SyncRepository {
       }
     } catch (e) {
       _log.w('[Sync] pull branches failed', error: e);
+      errors++;
+    }
+
+    // ── app_users (org/branch teammates) ──
+    // Business rule: multi-cashier branches pull transactions authored by
+    // teammates; hydrating visible app_users here satisfies the local
+    // transactions.cashier_id FK before pullTransactions() runs. RLS
+    // app_users_select already scopes rows to self + teammates in shared
+    // orgs/branches (app_users has no organization_id column).
+    try {
+      final rows = await sb.from('app_users').select();
+      final dao = _ref.read(branchDaoProvider);
+      for (final json in (rows as List).cast<Map<String, dynamic>>()) {
+        await dao.upsertUser(appUserFromJson(json));
+        upserted++;
+      }
+    } catch (e) {
+      _log.w('[Sync] pull app_users failed', error: e);
       errors++;
     }
 
@@ -568,14 +706,19 @@ class SyncRepository {
           .order('client_created_at', ascending: false)
           .limit(limit);
       final txList = (txRows as List).cast<Map<String, dynamic>>();
-      final txIds = txList.map((j) => j['id'] as String).toList();
-
-      for (final json in txList) {
-        await _db
-            .into(_db.transactions)
-            .insertOnConflictUpdate(transactionFromJson(json));
-        upserted++;
-      }
+      final txResult = await upsertPulledTransactions(
+        db: _db,
+        txList: txList,
+        fetchUsersByIds: (ids) async {
+          final rows =
+              await sb.from('app_users').select().inFilter('id', ids);
+          return (rows as List).cast<Map<String, dynamic>>();
+        },
+        logger: _log,
+      );
+      upserted += txResult.upserted;
+      errors += txResult.errors;
+      final txIds = txResult.upsertedTxIds;
 
       if (txIds.isNotEmpty) {
         // ── transaction_items ──
@@ -584,10 +727,18 @@ class SyncRepository {
             .select()
             .inFilter('transaction_id', txIds);
         for (final json in (itemRows as List).cast<Map<String, dynamic>>()) {
-          await _db
-              .into(_db.transactionItems)
-              .insertOnConflictUpdate(transactionItemFromJson(json));
-          upserted++;
+          try {
+            await _db
+                .into(_db.transactionItems)
+                .insertOnConflictUpdate(transactionItemFromJson(json));
+            upserted++;
+          } catch (e) {
+            _log.w(
+              '[Sync] pull transaction_item row failed (skipping)',
+              error: e,
+            );
+            errors++;
+          }
         }
 
         // ── inventory_movements (reference_id = txId) ──
@@ -596,10 +747,18 @@ class SyncRepository {
             .select()
             .inFilter('reference_id', txIds);
         for (final json in (movRows as List).cast<Map<String, dynamic>>()) {
-          await _db
-              .into(_db.inventoryMovements)
-              .insertOnConflictUpdate(inventoryMovementFromJson(json));
-          upserted++;
+          try {
+            await _db
+                .into(_db.inventoryMovements)
+                .insertOnConflictUpdate(inventoryMovementFromJson(json));
+            upserted++;
+          } catch (e) {
+            _log.w(
+              '[Sync] pull inventory_movement row failed (skipping)',
+              error: e,
+            );
+            errors++;
+          }
         }
 
         // ── customer_point_ledger (transaction-linked loyalty audit) ──
@@ -619,8 +778,9 @@ class SyncRepository {
         } catch (e) {
           if (!shouldFallbackToUnfiltered(e)) rethrow;
           _log.w(
-              '[Sync] pull customer_point_ledger without org filter (fallback)',
-              error: e);
+            '[Sync] pull customer_point_ledger without org filter (fallback)',
+            error: e,
+          );
           final pointRows = await sb
               .from('customer_point_ledger')
               .select()
@@ -628,10 +788,18 @@ class SyncRepository {
           pointList = (pointRows as List).cast<Map<String, dynamic>>();
         }
         for (final json in pointList) {
-          await _db
-              .into(_db.customerPointLedgers)
-              .insertOnConflictUpdate(customerPointLedgerFromJson(json));
-          upserted++;
+          try {
+            await _db
+                .into(_db.customerPointLedgers)
+                .insertOnConflictUpdate(customerPointLedgerFromJson(json));
+            upserted++;
+          } catch (e) {
+            _log.w(
+              '[Sync] pull customer_point_ledger row failed (skipping)',
+              error: e,
+            );
+            errors++;
+          }
         }
       }
 

@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kopiyantea_pos/core/database/app_database.dart';
+import 'package:kopiyantea_pos/core/database/daos/usage_counter_dao.dart';
 import 'package:kopiyantea_pos/core/domain/enums.dart';
 import 'package:kopiyantea_pos/core/sync/sync_dtos.dart';
 
@@ -144,6 +145,30 @@ void main() {
             ..where((t) => t.id.equals('tx-1')))
           .getSingle();
       expect(tx.toSupabaseJson().containsKey('organization_id'), isFalse);
+    });
+
+    test('usage counter DTO formats UTC YYYY-MM-DD dates and employee snapshot',
+        () {
+      final counter = UsageCounterRow(
+        organizationId: 'org-1',
+        periodStart: DateTime.utc(2026, 3, 1, 15, 30),
+        periodEnd: DateTime.utc(2026, 3, 31, 23, 59),
+        transactionCount: 42,
+        productCountSnapshot: 15,
+        branchCountSnapshot: 2,
+        employeeCountSnapshot: 7,
+        updatedAt: DateTime(2026, 3, 15, 14, 20),
+      );
+
+      final json = counter.toSupabaseJson();
+      expect(json['organization_id'], 'org-1');
+      expect(json['period_start'], '2026-03-01');
+      expect(json['period_end'], '2026-03-31');
+      expect(json['transaction_count'], 42);
+      expect(json['product_count_snapshot'], 15);
+      expect(json['branch_count_snapshot'], 2);
+      expect(json['employee_count_snapshot'], 7);
+      expect((json['updated_at'] as String).endsWith('Z'), isTrue);
     });
   });
 }

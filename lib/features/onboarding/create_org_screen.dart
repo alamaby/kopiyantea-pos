@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -13,6 +14,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../auth/auth_provider.dart';
 import '../auth/auth_repository.dart';
 import '../auth/bootstrap_provider.dart';
+import '../settings/settings_provider.dart';
 
 /// FEAT-002 Stage 5 - Create organization form screen.
 class CreateOrgScreen extends ConsumerStatefulWidget {
@@ -120,15 +122,47 @@ class _CreateOrgScreenState extends ConsumerState<CreateOrgScreen> {
       await orgDao.upsertOrganization(org);
       await orgDao.upsertOrganizationMember(member);
 
-      // 3. Transition auth state to authenticated with the new orgId
+      // Persist the RPC-provisioned main branch + owner access locally right
+      // away so Bootstrap and POS find an active branch even before the first
+      // pull finishes, and pre-select it in device settings.
+      final mainBranchId = created.mainBranchId;
+      if (mainBranchId != null) {
+        final branchDao = ref.read(branchDaoProvider);
+        await branchDao.upsertBranch(
+          BranchesCompanion.insert(
+            id: mainBranchId,
+            name: created.mainBranchName ?? 'Cabang Utama',
+            address: Value(address.isEmpty ? null : address),
+            phone: Value(phone.isEmpty ? null : phone),
+            organizationId: Value(created.organizationId),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+        await branchDao.upsertUserBranchAccess(
+          UserBranchAccessesCompanion.insert(
+            userId: currentUser.id,
+            branchId: mainBranchId,
+          ),
+        );
+        await ref
+            .read(settingsNotifierProvider.notifier)
+            .setSelectedBranch(mainBranchId);
+      }
+
+      // 3. Mark bootstrap pending BEFORE transitioning auth to Authenticated.
+      //    Business rule: GoRouter listens to authProvider and redirects
+      //    immediately on state change; marking bootstrap pending first
+      //    guarantees the redirect lands on /bootstrap instead of flashing /pos
+      //    with an un-synced org database.
+      ref.read(bootstrapProvider.notifier).markPending();
+
+      // 4. Transition auth state to authenticated with the new orgId
       //    (data will be synced when bootstrap runs + periodic bg sync)
       await ref.read(authProvider.notifier).completeOnboarding(
             organizationId: org.id,
             organizationName: org.name,
           );
-
-      // 4. Trigger bootstrap to pull org-scoped data
-      ref.read(bootstrapProvider.notifier).markPending();
 
       if (mounted) {
         final l10n = AppL10n.of(context);

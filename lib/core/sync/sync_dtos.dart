@@ -362,6 +362,20 @@ T _byNameOr<T extends Enum>(List<T> values, String? raw, T fallback) {
 
 String _toSupabaseTimestamp(DateTime value) => value.toUtc().toIso8601String();
 
+/// Formats a [DateTime] as a canonical UTC `YYYY-MM-DD` string for Postgres
+/// `DATE` columns (e.g. `usage_counters.period_start` / `period_end`).
+///
+/// Business rule: billing usage periods are part of the composite primary key
+/// in Postgres; sending canonical UTC calendar dates avoids timezone day-shifts
+/// and prevents mismatched upsert keys across devices.
+String _toSupabaseDate(DateTime dt) {
+  final u = dt.toUtc();
+  final y = u.year.toString().padLeft(4, '0');
+  final m = u.month.toString().padLeft(2, '0');
+  final d = u.day.toString().padLeft(2, '0');
+  return '$y-$m-$d';
+}
+
 DateTime _fromSupabaseTimestamp(Object? raw) {
   if (raw == null) {
     throw const FormatException('Supabase timestamp cannot be null');
@@ -756,8 +770,8 @@ OrganizationSubscriptionRow organizationSubscriptionFromJson(
 extension UsageCounterSyncDto on UsageCounterRow {
   Map<String, dynamic> toSupabaseJson() => {
         'organization_id': organizationId,
-        'period_start': periodStart.toIso8601String(),
-        'period_end': periodEnd.toIso8601String(),
+        'period_start': _toSupabaseDate(periodStart),
+        'period_end': _toSupabaseDate(periodEnd),
         'transaction_count': transactionCount,
         'product_count_snapshot': productCountSnapshot,
         'branch_count_snapshot': branchCountSnapshot,

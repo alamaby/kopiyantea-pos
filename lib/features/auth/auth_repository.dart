@@ -40,6 +40,39 @@ enum AuthError {
 ///   3. Supabase project → Authentication → URL Configuration → Redirect URLs
 const String kAuthDeepLink = 'kopiyantea://login-callback';
 
+/// Result record returned by `create_organization_with_owner` RPC.
+///
+/// `mainBranchId` and `mainBranchName` are nullable for backward compatibility
+/// with older server deployments prior to Plan 005.
+typedef CreatedOrganizationResult = ({
+  String organizationId,
+  String organizationName,
+  String? mainBranchId,
+  String? mainBranchName,
+});
+
+/// Parses the raw JSON payload returned by `create_organization_with_owner`.
+///
+/// Business rule: only treat the RPC as successful when both `ok == true` and
+/// `organization_id` is a valid String, preventing malformed or error payloads
+/// from silently transitioning the user out of onboarding.
+Result<CreatedOrganizationResult, String> parseCreateOrganizationRpc(
+  Object? raw, {
+  required String fallbackName,
+}) {
+  if (raw is! Map) return const Err('unknown');
+  final json = Map<String, dynamic>.from(raw);
+  if (json['ok'] == true && json['organization_id'] is String) {
+    return Ok((
+      organizationId: json['organization_id'] as String,
+      organizationName: json['organization_name'] as String? ?? fallbackName,
+      mainBranchId: json['main_branch_id'] as String?,
+      mainBranchName: json['main_branch_name'] as String?,
+    ));
+  }
+  return Err(json['error'] as String? ?? 'unknown');
+}
+
 /// Lightweight result type for sign-in.
 class AuthedSession {
   const AuthedSession({
@@ -170,9 +203,9 @@ class AuthRepository {
   ///
   /// Clients hold no INSERT policy on `organizations`, so the SECOND and
   /// later organizations must be created through the
-  /// `create_organization_with_owner` RPC. Returns the new org id + name.
-  Future<Result<({String organizationId, String organizationName}), String>>
-      createOrganization({
+  /// `create_organization_with_owner` RPC. Returns the new org id + name and
+  /// provisioned main branch info.
+  Future<Result<CreatedOrganizationResult, String>> createOrganization({
     required String name,
     required String businessType,
     String? phone,
@@ -190,14 +223,7 @@ class AuthRepository {
           'p_address': address,
         },
       );
-      final json = result as Map<String, dynamic>;
-      if (json['ok'] == true) {
-        return Ok((
-          organizationId: json['organization_id'] as String,
-          organizationName: json['organization_name'] as String? ?? name,
-        ));
-      }
-      return Err(json['error'] as String? ?? 'unknown');
+      return parseCreateOrganizationRpc(result, fallbackName: name);
     } catch (e) {
       _log.e('[Auth] createOrganization error', error: e);
       return const Err('unknown');
@@ -235,8 +261,11 @@ class AuthRepository {
         'max_uses': maxUses,
         'used_count': 0,
         'status': 'active',
-        'expires_at': expiresAt?.toIso8601String(),
-        'created_at': DateTime.now().toIso8601String(),
+        // Business rule: always serialize invite timestamps in UTC so Postgres
+        // timestamptz comparisons (expires_at > now()) are never shifted by the
+        // device's local timezone (e.g. WIB +07:00 emitted without offset).
+        'expires_at': expiresAt?.toUtc().toIso8601String(),
+        'created_at': DateTime.now().toUtc().toIso8601String(),
       });
       return Ok(code);
     } catch (e) {

@@ -530,6 +530,61 @@ create policy pending_invitations_delete on public.pending_invitations
   using (public.current_user_can_manage_org(organization_id));
 
 
+-- ┌─ storage.objects (tenant-prefixed buckets) ────────────────────────────────
+-- Replace the 9 legacy single-tenant owner write/update/delete policies
+-- (20260520150001_storage_and_images.sql, 20260520150002_receipt_logo.sql)
+-- while keeping the 3 public SELECT policies ("product-images read",
+-- "qris-images read", "receipt-logos read") intact for CDN/public URLs.
+drop policy if exists "product-images owner write" on storage.objects;
+drop policy if exists "product-images owner update" on storage.objects;
+drop policy if exists "product-images owner delete" on storage.objects;
+drop policy if exists "qris-images owner write" on storage.objects;
+drop policy if exists "qris-images owner update" on storage.objects;
+drop policy if exists "qris-images owner delete" on storage.objects;
+drop policy if exists "receipt-logos owner write" on storage.objects;
+drop policy if exists "receipt-logos owner update" on storage.objects;
+drop policy if exists "receipt-logos owner delete" on storage.objects;
+
+-- Defensive drops for idempotency when re-running migration.
+drop policy if exists "tenant_storage_insert" on storage.objects;
+drop policy if exists "tenant_storage_update" on storage.objects;
+drop policy if exists "tenant_storage_delete" on storage.objects;
+
+-- Business rule: every tenant media object lives under `{organization_id}/...`.
+-- Guard the first folder segment with a UUID regex before casting to uuid so
+-- legacy/malformed object paths evaluate to FALSE rather than raising 22P02,
+-- and require org owner/admin privilege via current_user_can_manage_org so a
+-- tenant owner can never overwrite or delete another tenant's QRIS or logos.
+create policy "tenant_storage_insert" on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id in ('product-images', 'qris-images', 'receipt-logos')
+    and (storage.foldername(name))[1] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    and public.current_user_can_manage_org(((storage.foldername(name))[1])::uuid)
+  );
+
+create policy "tenant_storage_update" on storage.objects
+  for update to authenticated
+  using (
+    bucket_id in ('product-images', 'qris-images', 'receipt-logos')
+    and (storage.foldername(name))[1] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    and public.current_user_can_manage_org(((storage.foldername(name))[1])::uuid)
+  )
+  with check (
+    bucket_id in ('product-images', 'qris-images', 'receipt-logos')
+    and (storage.foldername(name))[1] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    and public.current_user_can_manage_org(((storage.foldername(name))[1])::uuid)
+  );
+
+create policy "tenant_storage_delete" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id in ('product-images', 'qris-images', 'receipt-logos')
+    and (storage.foldername(name))[1] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    and public.current_user_can_manage_org(((storage.foldername(name))[1])::uuid)
+  );
+
+
 -- ── End of RLS rewrite ────────────────────────────────────────────────────────
 -- All legacy policies replaced with organization-aware equivalents.
 -- SaaS tables (organizations, organization_members, subscription_plans,

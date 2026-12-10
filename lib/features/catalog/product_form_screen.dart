@@ -214,6 +214,15 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   /// FEAT-012 — pick + compress + upload + replace local URL.
   Future<void> _pickPhoto() async {
     final l10n = AppL10n.of(context);
+    final orgId = ref.read(currentOrganizationIdProvider);
+    // Business rule: product images must be stored under `{orgId}/products/`
+    // so multi-tenant Storage RLS enforces organization write boundaries.
+    if (orgId == null || orgId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.orgRequiredForSave)),
+      );
+      return;
+    }
     final source = await showModalBottomSheet<ImageSource_>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -241,6 +250,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
     final result = await svc.pickAndUpload(
       source: source,
       bucket: ImageBuckets.products,
+      organizationId: orgId,
       pathPrefix: 'products/',
       cropTitle: AppL10n.of(context).imageCropTitle,
       // FEAT-012b — force 1:1 crop so MenuGrid square thumbnails frame the

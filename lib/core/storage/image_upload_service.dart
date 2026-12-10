@@ -35,6 +35,52 @@ enum ImageUploadError {
   compressFailed,
   uploadFailed,
   notAuthenticated,
+  missingOrganization,
+}
+
+final _uuidPattern = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
+
+/// Builds a tenant-scoped Supabase Storage object key:
+/// `{organizationId}/{cleanPrefix}/{fileId}.jpg`.
+///
+/// Business rule: multi-tenant Storage RLS authorizes writes strictly by the
+/// first path segment (`(storage.foldername(name))[1]::uuid`). Rejecting
+/// non-UUID org IDs and path traversal prevents cross-tenant writes or
+/// malformed keys.
+String buildTenantStoragePath({
+  required String organizationId,
+  required String pathPrefix,
+  required String fileId,
+}) {
+  final org = organizationId.trim();
+  if (!_uuidPattern.hasMatch(org)) {
+    throw ArgumentError.value(
+      organizationId,
+      'organizationId',
+      'Must be a valid UUID',
+    );
+  }
+  final cleanPrefix =
+      pathPrefix.trim().replaceAll(RegExp(r'^/+|/+$'), '').trim();
+  if (cleanPrefix.isEmpty ||
+      cleanPrefix.contains('..') ||
+      cleanPrefix.contains(r'\')) {
+    throw ArgumentError.value(
+      pathPrefix,
+      'pathPrefix',
+      'Invalid storage folder prefix',
+    );
+  }
+  final cleanFileId = fileId.trim();
+  if (cleanFileId.isEmpty ||
+      cleanFileId.contains('/') ||
+      cleanFileId.contains(r'\') ||
+      cleanFileId.contains('..')) {
+    throw ArgumentError.value(fileId, 'fileId', 'Invalid storage file id');
+  }
+  return '$org/$cleanPrefix/$cleanFileId.jpg';
 }
 
 /// Shared image upload pipeline:
@@ -68,20 +114,29 @@ class ImageUploadService {
   /// public URL on success.
   ///
   /// [bucket] = Supabase Storage bucket name.
-  /// [pathPrefix] = folder within the bucket, e.g. `products/` — the file
-  /// will be saved as `{pathPrefix}{uuidv7}.jpg`.
+  /// [organizationId] = tenant UUID prefix enforced by multi-tenant Storage
+  /// RLS (`(storage.foldername(name))[1]::uuid`).
+  /// [pathPrefix] = folder within the tenant prefix, e.g. `products/` — the
+  /// file will be saved as `{organizationId}/{pathPrefix}/{uuidv7}.jpg`.
   /// [crop] = if not [CropAspect.none], inserts a crop step between pick
   /// and compress. User can pinch/drag to frame the subject. Cancelling
   /// the crop returns [ImageUploadError.cropCancelled].
   Future<Result<String, ImageUploadError>> pickAndUpload({
     required ImageSource_ source,
     required String bucket,
+    required String organizationId,
     required String pathPrefix,
     required String cropTitle,
     CropAspect crop = CropAspect.none,
   }) async {
     final sb = _sb;
     if (sb == null) return const Err(ImageUploadError.notAuthenticated);
+    // Business rule: fail fast before opening picker/cropper when tenant
+    // context is absent or malformed so Storage RLS never receives an
+    // un-scoped upload key.
+    if (!_uuidPattern.hasMatch(organizationId.trim())) {
+      return const Err(ImageUploadError.missingOrganization);
+    }
 
     final XFile? picked;
     try {
@@ -157,7 +212,11 @@ class ImageUploadService {
     }
 
     // Upload.
-    final filename = '$pathPrefix${const Uuid().v7()}.jpg';
+    final filename = buildTenantStoragePath(
+      organizationId: organizationId,
+      pathPrefix: pathPrefix,
+      fileId: const Uuid().v7(),
+    );
     try {
       await sb.storage.from(bucket).uploadBinary(
             filename,

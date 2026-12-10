@@ -20,6 +20,7 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_empty_state.dart';
 import '../../core/widgets/app_loading_indicator.dart';
 import '../../l10n/generated/app_localizations.dart';
+import '../auth/auth_provider.dart';
 import 'branch_selection_provider.dart';
 
 /// FEAT-013 — per-branch static QRIS image upload.
@@ -71,11 +72,21 @@ class _BranchQrisCardState extends ConsumerState<_BranchQrisCard> {
 
   Future<void> _upload(ImageSource_ source) async {
     final messenger = ScaffoldMessenger.of(context);
+    final orgId = ref.read(currentOrganizationIdProvider);
+    // Business rule: static QRIS images must be stored under `{orgId}/branches/`
+    // so Storage RLS blocks cross-tenant overwrite/payment-hijack attempts.
+    if (orgId == null || orgId.isEmpty) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(AppL10n.of(context).orgRequiredForSave)),
+      );
+      return;
+    }
     setState(() => _uploading = true);
     final svc = ref.read(imageUploadServiceProvider);
     final result = await svc.pickAndUpload(
       source: source,
       bucket: ImageBuckets.qris,
+      organizationId: orgId,
       pathPrefix: 'branches/',
       cropTitle: AppL10n.of(context).imageCropTitle,
     );

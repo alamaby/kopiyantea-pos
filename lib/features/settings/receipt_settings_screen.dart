@@ -180,6 +180,15 @@ class _GlobalReceiptLogoCardState
   }
 
   Future<void> _uploadLogo() async {
+    final orgId = ref.read(currentOrganizationIdProvider);
+    // Business rule: receipt logo images must be stored under `{orgId}/global/`
+    // so multi-tenant Storage RLS isolates branding assets per organization.
+    if (orgId == null || orgId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppL10n.of(context).orgRequiredForSave)),
+      );
+      return;
+    }
     final source = await showModalBottomSheet<ImageSource_>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -206,6 +215,7 @@ class _GlobalReceiptLogoCardState
     final result = await svc.pickAndUpload(
       source: source,
       bucket: ImageBuckets.logos,
+      organizationId: orgId,
       pathPrefix: 'global/',
       cropTitle: AppL10n.of(context).imageCropTitle,
     );

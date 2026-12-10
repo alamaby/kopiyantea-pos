@@ -219,3 +219,45 @@ ORDER BY c.relname, t.tgname;
 
 **Ekspektasi:** 2 rows (`app_users.trg_guard_app_users_self_update` dan `organizations.trg_guard_organizations_protected_cols`) dengan `tgenabled = 'O'`.
 **Gagal jika:** Kurang dari 2 rows atau trigger dalam status disabled (`'D'`).
+
+### Cek P9-1 — Policy write/update/delete pada storage.objects wajib terikat prefix organization_id
+
+Memastikan seluruh 9 policy legacy single-tenant (`* owner write/update/delete`) pada `storage.objects` sudah terhapus dan digantikan oleh 3 policy `tenant_storage_*` yang memvalidasi prefix UUID organisasi via `current_user_can_manage_org`.
+
+```sql
+-- 1) Harus 0 rows: tidak boleh ada policy legacy owner write/update/delete yang tersisa
+SELECT schemaname, tablename, policyname, cmd
+FROM pg_policies
+WHERE schemaname = 'storage'
+  AND tablename = 'objects'
+  AND policyname IN (
+    'product-images owner write',
+    'product-images owner update',
+    'product-images owner delete',
+    'qris-images owner write',
+    'qris-images owner update',
+    'qris-images owner delete',
+    'receipt-logos owner write',
+    'receipt-logos owner update',
+    'receipt-logos owner delete'
+  )
+ORDER BY policyname;
+
+-- 2) Harus 3 rows: tenant_storage_insert, tenant_storage_update, tenant_storage_delete
+SELECT schemaname, tablename, policyname, roles, cmd, qual, with_check
+FROM pg_policies
+WHERE schemaname = 'storage'
+  AND tablename = 'objects'
+  AND policyname IN (
+    'tenant_storage_insert',
+    'tenant_storage_update',
+    'tenant_storage_delete'
+  )
+ORDER BY policyname;
+```
+
+**Ekspektasi:**
+- Query 1 mengembalikan **0 rows**.
+- Query 2 mengembalikan **3 rows** (`tenant_storage_delete`, `tenant_storage_insert`, `tenant_storage_update`) untuk role `authenticated` dengan pengecekan `current_user_can_manage_org` pada segmen pertama `storage.foldername(name)`.
+
+**Gagal jika:** Query 1 mengembalikan baris legacy yang tersisa, atau Query 2 mengembalikan kurang dari 3 rows.

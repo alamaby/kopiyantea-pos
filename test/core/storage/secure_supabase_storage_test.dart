@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kopiyantea_pos/core/storage/secure_storage.dart';
 import 'package:kopiyantea_pos/core/storage/secure_supabase_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 class _InMemorySecureStorage extends SecureStorage {
   _InMemorySecureStorage([Map<String, String>? initial])
@@ -182,6 +183,43 @@ void main() {
         secure.data[SecureStorage.kSupabaseSession],
         '{"access_token":"keep-me"}',
       );
+    });
+  });
+
+  group('buildSupabaseAuthOptions', () {
+    test(
+        'wires SecureSupabaseLocalStorage and SecureGotrueAsyncStorage onto the same SecureStorage',
+        () async {
+      const legacyKey = 'sb-demo-auth-token';
+      const legacyJson = '{"access_token":"legacy-tok"}';
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        legacyKey: legacyJson,
+      });
+
+      final secure = _InMemorySecureStorage();
+      final options = buildSupabaseAuthOptions(
+        'https://demo.supabase.co',
+        secureStorage: secure,
+      );
+
+      expect(options, isA<FlutterAuthClientOptions>());
+      expect(options.localStorage, isA<SecureSupabaseLocalStorage>());
+      expect(options.pkceAsyncStorage, isA<SecureGotrueAsyncStorage>());
+
+      await options.localStorage!.initialize();
+      expect(secure.data[SecureStorage.kSupabaseSession], legacyJson);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.containsKey(legacyKey), isFalse);
+
+      const persistedJson = '{"access_token":"persisted-tok"}';
+      await options.localStorage!.persistSession(persistedJson);
+      await options.pkceAsyncStorage!.setItem(
+        key: 'code_verifier',
+        value: 'verifier-456',
+      );
+
+      expect(secure.data[SecureStorage.kSupabaseSession], persistedJson);
+      expect(secure.data['auth.pkce.code_verifier'], 'verifier-456');
     });
   });
 }

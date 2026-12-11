@@ -9,6 +9,7 @@ import '../database/daos/dao_providers.dart';
 import '../database/database_provider.dart';
 import '../logging/app_logger.dart';
 import '../network/pinned_http_client.dart';
+import '../storage/secure_supabase_storage.dart';
 import 'sync_repository.dart';
 
 const kBackgroundSyncTask = 'kopiyantea.backgroundSync';
@@ -156,6 +157,7 @@ Future<void> _ensureSupabaseInitialized() async {
       url: Env.supabaseUrl,
       anonKey: Env.supabasePublishableKey,
       httpClient: buildPinnedHttpClient(Env.certFingerprints),
+      authOptions: buildSupabaseAuthOptions(Env.supabaseUrl),
     );
   }
 }

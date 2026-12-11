@@ -151,3 +151,27 @@ class SecureGotrueAsyncStorage extends GotrueAsyncStorage {
   Future<void> removeItem({required String key}) =>
       _secureStorage.delete('$_keyPrefix$key');
 }
+
+/// Builds [FlutterAuthClientOptions] wired to [SecureStorage] so both the
+/// foreground app (`main.dart`) and the WorkManager background isolate
+/// (`background_sync.dart`) read and write the exact same encrypted session.
+///
+/// Business rule: foreground and background isolates must share identical
+/// session storage; if the background isolate falls back to default
+/// `SharedPreferences`, periodic sync sees `currentUser == null` after the
+/// legacy plaintext key has been migrated and wiped.
+FlutterAuthClientOptions buildSupabaseAuthOptions(
+  String supabaseUrl, {
+  SecureStorage? secureStorage,
+}) {
+  final storage = secureStorage ?? SecureStorage();
+  return FlutterAuthClientOptions(
+    localStorage: SecureSupabaseLocalStorage(
+      secureStorage: storage,
+      legacyPrefsKey: legacySupabaseSessionKey(supabaseUrl),
+    ),
+    pkceAsyncStorage: SecureGotrueAsyncStorage(
+      secureStorage: storage,
+    ),
+  );
+}

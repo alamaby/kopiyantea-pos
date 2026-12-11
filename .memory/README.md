@@ -1,27 +1,31 @@
 # Project Memory Index — KopiyanteaPOS
 
-**Last updated:** 2026-09-25 13:05:00 (local WIB)
+**Last updated:** 2026-12-11 11:20:00 (local WIB)
 **Format version:** v1
-**Active entries:** 5
+**Active entries:** 6
 
 ## Current State
 
-Hardening Backlog Sprint **SELESAI** (M1–M6). Semua milestone tereksekusi: working tree bersih, backup workflow dipulihkan, `.kimchi/` + `backup_supabase/` diarsipkan, `.gitignore` diperketat, org tables terdaftar di `@DriftDatabase` + DAO typed, 126 test hijau (0 gagal), RLS smoke checklist siap, QA device matrix dokumen siap. TD-001 belum benar-benar resolved (build_runner perlu clear cache), tapi workaround berfungsi.
+Versi `1.2.1+35`. Audit hardening **Batch 1 & Batch 2 (Plans 001–011) SELESAI** di `main`: CI gate ketat (`.github/workflows/ci.yml` + `release.yml`), 26 analyzer warnings bersih (`flutter analyze --no-fatal-infos` exit 0), **186/186** Flutter tests + 7 Deno tests hijau, migrasi prod `20261208000001`–`20261208000003` applied & terverifikasi, `keep-alive` prod diamankan dengan shared secret & live 200, sesi Supabase memakai `FlutterSecureStorage`, upload Storage scoped `{organizationId}/...`, `clearOrganizationData()` / sign-out purge / outbox backoff / multi-cashier `pullTransactions` FK / missing outbox enqueues / buat org ke-2 semuanya beres. `20260615000000_rls_rewrite_multitenant.sql` tetap unapplied (terjaga gate S-15).
 
 ## Active Decisions
 
 1. Client memakai publishable key (`sb_publishable_...`) — bukan anon key legacy.
-2. Org tables (`organizations`, `organization_members`, `subscription_plans`, `organization_subscriptions`) sekarang Drift typed + terdaftar di `@DriftDatabase`. DAO menggunakan typed queries.
-3. Backup dijadwalkan ulang via `supabase-backup.yml` (rclone/GDrive + pg_dump, retensi 30 hari).
-4. Arsip `.kimchi/` + `backup_supabase/` di `C:\Works\archives\kopiyantea-pos-2026-09-21/`.
-5. CI diff DDL⇄Drift: follow-up plan terpisah (belum dieksekusi).
+2. Org tables (`organizations`, `organization_members`, `subscription_plans`, `organization_subscriptions`) Drift typed + terdaftar di `@DriftDatabase`.
+3. Backup dijadwalkan via `supabase-backup.yml` (rclone/GDrive + pg_dump, retensi 30 hari).
+4. Migrasi Supabase prod baru di-apply selektif per file (`scripts/supabase-with-token.ps1 db query --remote --yes -f <file>` + `migration repair --status applied --linked --yes <version>`); **jangan `db push` massal** sebelum gate rollout APK S-15 selesai.
+5. `keep-alive` Edge Function wajib header `x-keep-alive-secret` (constant-time) dan tidak mengembalikan upstream response body.
+6. Upload media Storage memakai prefix `{organizationId}/...`; policy `storage.objects` multi-tenant (`tenant_storage_*`) dipasang di `20260615000000_rls_rewrite_multitenant.sql` agar aktif atomik saat S-15.
 
 ## Open Items / Blockers
 
-- **TD-002 (HIGH):** `clearOrganizationData()` di `lib/core/database/app_database.dart:456` referensi tabel salah (`user_branch_access` seharusnya `user_branch_accesses`). Crash saat dipanggil. Fix: satu kata di baris 456.
-- **TD-001 workaround (HIGH):** Build_runner build crash dengan `Null is not InterfaceElement` jika cache `.dart_tool/build` tidak dibersihkan. Setiap regen butuh `Remove-Item -Recurse .dart_tool/build` dulu. True fix = freezed 3.x + riverpod 3.x upgrade.
-- QA device matrix (M6): dokumen siap, eksekusi oleh user di device fisik — status PENDING EKSEKUSI.
-- Secret rotation: `.env` lokal ter-commit secara tidak sengaja (perlu di-blacklist dari git tracking jika pernah ter-push).
+- **Batch 3 (pre-APK S-15):**
+  - Wire `SecureSupabaseLocalStorage` ke `lib/core/sync/background_sync.dart` (saat ini WorkManager isolate belum memakai adapter encrypted storage).
+  - Gunakan pinned HTTP client untuk fetch QRIS/logo/menu images (`CachedNetworkImage` + `print_receipt_use_case` + `share_receipt_use_case` + `share_menu_image_use_case`).
+  - Tambah characterization tests `SyncRepository` + perbaikan DX/Branch Management sesuai prioritas.
+- **Dev Keep-Alive:** Set `KEEP_ALIVE_SECRET` di Supabase dev + `KEEP_ALIVE_DEV_SECRET` di GitHub Actions Secrets, lalu deploy `keep-alive` ke dev.
+- **TD-001 workaround (HIGH):** `build_runner` butuh `Remove-Item -Recurse .dart_tool/build` sebelum regen sampai upgrade `freezed 3.x` + `riverpod 3.x`.
+- **QA Device Matrix & S-15 Cutover:** Build APK `1.2.1+35`+, jalankan smoke test perangkat fisik, lalu apply `20260615000000_rls_rewrite_multitenant.sql` dan verifikasi `Cek P2-1..P2-4` + `Cek P9-1` di `docs/rls-smoke-checklist.md`.
 
 ## Legacy Archive
 
@@ -29,6 +33,7 @@ Hardening Backlog Sprint **SELESAI** (M1–M6). Semua milestone tereksekusi: wor
 
 ## Recent Entries
 
+- [2026-12-11 Audit Hardening Batch 1 & 2 + v1.2.1+35](2026-12-11/112000-audit-hardening-batch-1-2.md)
 - [2026-09-25 Supabase CLI Token Helper](2026-09-25/130519-supabase-cli-token-helper.md)
 - [2026-09-21 M6 QA Matrix Doc](2026-09-21/130710-m6-qa-matrix-doc.md)
 - [2026-09-21 M5 Test Hijau RLS Smoke Doc](2026-09-21/130705-m5-test-hijau-rls-smoke-doc.md)
